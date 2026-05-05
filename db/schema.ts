@@ -6,6 +6,7 @@ import {
   timestamp,
   doublePrecision,
   integer,
+  index,
 } from "drizzle-orm/pg-core";
 
 export const datasets = pgTable("datasets", {
@@ -20,14 +21,20 @@ export const timeSeriesData = pgTable("time_series_data", {
   datasetId: integer("dataset_id").notNull().references(() => datasets.id, { onDelete: "cascade" }),
   timestamp: timestamp("timestamp", { withTimezone: true }).notNull(),
   value: doublePrecision("value").notNull(),
-});
+}, (table) => [
+  index("ts_data_dataset_idx").on(table.datasetId, table.timestamp),
+]);
 
 export const forecasts = pgTable("forecasts", {
   id: serial("id").primaryKey(),
   datasetId: integer("dataset_id").notNull().references(() => datasets.id, { onDelete: "cascade" }),
-  alpha: doublePrecision("alpha").notNull(),
+  method: varchar("method", { length: 20 }).notNull().default("polynomial"), // "polynomial" | "holt"
+  degree: integer("degree"),      // for polynomial method
+  alpha: doublePrecision("alpha"), // for holt method (level smoothing)
+  beta: doublePrecision("beta"),   // for holt method (trend smoothing)
   mae: doublePrecision("mae"),
   rmse: doublePrecision("rmse"),
+  r2: doublePrecision("r2"),
   steps: integer("steps").notNull(),
   createdAt: timestamp("created_at", { withTimezone: true }).notNull().defaultNow(),
 });

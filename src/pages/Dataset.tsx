@@ -29,7 +29,10 @@ export default function Dataset() {
     datasetId: number;
     degree?: number;
     steps: number;
-  }>({ datasetId, steps: 10 });
+    method: "polynomial" | "holt";
+    alpha?: number;
+    beta?: number;
+  }>({ datasetId, steps: 10, method: "polynomial" });
 
   const [importFormat, setImportFormat] = useState<"csv" | "json">("csv");
   const [importOpen, setImportOpen] = useState(false);
@@ -37,6 +40,9 @@ export default function Dataset() {
   const [fileContent, setFileContent] = useState("");
   const [degreeInput, setDegreeInput] = useState("");
   const [stepsInput, setStepsInput] = useState("10");
+  const [methodInput, setMethodInput] = useState<"polynomial" | "holt">("polynomial");
+  const [alphaInput, setAlphaInput] = useState("");
+  const [betaInput, setBetaInput] = useState("");
 
   const dataset = trpc.dataset.get.useQuery({ id: datasetId });
   const descriptive = trpc.analysis.descriptive.useQuery({ datasetId });
@@ -112,19 +118,24 @@ export default function Dataset() {
   const runSmoothing = () => {
     const degree = degreeInput ? parseInt(degreeInput) : undefined;
     const steps = parseInt(stepsInput) || 10;
-    setSmoothParams({ datasetId, degree, steps });
+    const alpha = alphaInput ? parseFloat(alphaInput) : undefined;
+    const beta = betaInput ? parseFloat(betaInput) : undefined;
+    setSmoothParams({ datasetId, degree, steps, method: methodInput, alpha, beta });
   };
 
   const handleSaveForecast = () => {
-    if (!smoothing.data) return;
+    if (!smoothing.data || smoothing.data.error || !smoothing.data.forecast) return;
     saveForecast.mutate({
       datasetId,
-      degree: smoothing.data.degree,
-      r2: smoothing.data.r2,
-      mae: smoothing.data.mae,
-      rmse: smoothing.data.rmse,
+      method: smoothing.data.method ?? "polynomial",
+      degree: smoothing.data.metrics?.degree ?? undefined,
+      alpha: smoothing.data.metrics?.alpha ?? undefined,
+      beta: smoothing.data.metrics?.beta ?? undefined,
+      r2: smoothing.data.metrics?.r2 ?? undefined,
+      mae: smoothing.data.metrics?.mae ?? undefined,
+      rmse: smoothing.data.metrics?.rmse ?? undefined,
       steps: smoothing.data.forecast.length,
-      forecastRows: smoothing.data.forecast,
+      forecast: smoothing.data.forecast,
     });
   };
 
@@ -134,11 +145,11 @@ export default function Dataset() {
       date: new Date(d.timestamp).toLocaleDateString("uk-UA"),
       value: d.value,
     }));
-    if (smoothing.data) {
-      smoothing.data.fitted.forEach((v, i) => {
+    if (smoothing.data && !smoothing.data.error) {
+      smoothing.data.fitted?.forEach((v, i) => {
         if (rows[i]) rows[i].fitted = v;
       });
-      smoothing.data.forecast.forEach((f) => {
+      smoothing.data.forecast?.forEach((f) => {
         rows.push({
           date: new Date(f.timestamp).toLocaleDateString("uk-UA"),
           value: undefined,
@@ -289,15 +300,50 @@ export default function Dataset() {
               </CardHeader>
               <CardContent className="flex flex-wrap gap-3 items-end">
                 <div>
-                  <label className="text-xs text-slate-500 block mb-1">Степінь полінома (1-29)</label>
-                  <Input
-                    placeholder="Авто"
-                    value={degreeInput}
-                    onChange={(e) => setDegreeInput(e.target.value)}
-                    className="w-32"
-                  />
-                  <p className="text-xs text-slate-400 mt-1">Рекомендовано: 2-5</p>
+                  <label className="text-xs text-slate-500 block mb-1">Метод</label>
+                  <select
+                    value={methodInput}
+                    onChange={(e) => setMethodInput(e.target.value as "polynomial" | "holt")}
+                    className="w-40 border rounded px-2 py-2 text-sm"
+                  >
+                    <option value="polynomial">Поліноміальна регресія</option>
+                    <option value="holt">Експ. згладжування Холта</option>
+                  </select>
                 </div>
+                {methodInput === "polynomial" && (
+                  <div>
+                    <label className="text-xs text-slate-500 block mb-1">Степінь (1-29)</label>
+                    <Input
+                      placeholder="Авто"
+                      value={degreeInput}
+                      onChange={(e) => setDegreeInput(e.target.value)}
+                      className="w-32"
+                    />
+                    <p className="text-xs text-slate-400 mt-1">Рекомендовано: 2-5</p>
+                  </div>
+                )}
+                {methodInput === "holt" && (
+                  <>
+                    <div>
+                      <label className="text-xs text-slate-500 block mb-1">Alpha (0-1)</label>
+                      <Input
+                        placeholder="0.3"
+                        value={alphaInput}
+                        onChange={(e) => setAlphaInput(e.target.value)}
+                        className="w-24"
+                      />
+                    </div>
+                    <div>
+                      <label className="text-xs text-slate-500 block mb-1">Beta (0-1)</label>
+                      <Input
+                        placeholder="0.1"
+                        value={betaInput}
+                        onChange={(e) => setBetaInput(e.target.value)}
+                        className="w-24"
+                      />
+                    </div>
+                  </>
+                )}
                 <div>
                   <label className="text-xs text-slate-500 block mb-1">Кроків уперед</label>
                   <Input
@@ -309,7 +355,7 @@ export default function Dataset() {
                 <Button onClick={runSmoothing} className="bg-indigo-600 hover:bg-indigo-700">
                   Розрахувати
                 </Button>
-                {smoothing.data && (
+                {smoothing.data && !smoothing.data.error && (
                   <Button variant="outline" onClick={handleSaveForecast} className="gap-1">
                     <Save size={16} /> Зберегти
                   </Button>
@@ -323,52 +369,52 @@ export default function Dataset() {
               </Card>
             )}
 
-            {smoothing.data?.isOverfitting && (
-              <Card className="border-amber-200 bg-amber-50">
-                <CardContent className="p-4 text-amber-800 text-sm">
-                  <strong>Попередження:</strong> степінь полінома ({smoothing.data.degree}) наближається до кількості точок ({descriptive.data?.stats.n}). 
-                  Це призводить до <strong>overfitting</strong> — модель запам'ятовує дані замість виявлення закономірності. 
-                  Прогноз може бути ненадійним. Рекомендовано: степінь ≤ кількість точок / 2.
+            {smoothing.data?.error && (
+              <Card className="border-red-200 bg-red-50">
+                <CardContent className="p-4 text-red-800 text-sm">
+                  <strong>Помилка:</strong> {smoothing.data.error}
                 </CardContent>
               </Card>
             )}
 
-            {smoothing.data && (
+            {smoothing.data && !smoothing.data.error && (
               <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
                 <Card className="border-slate-200">
                   <CardContent className="p-4 text-center">
-                    <p className="text-xs text-slate-500 uppercase">Степінь</p>
-                    <p className="text-lg font-bold text-slate-800">{smoothing.data.degree}</p>
+                    <p className="text-xs text-slate-500 uppercase">Метод</p>
+                    <p className="text-lg font-bold text-slate-800">
+                      {smoothing.data.method === "holt" ? "Holt" : `Степінь ${smoothing.data.metrics?.degree ?? "—"}`}
+                    </p>
                   </CardContent>
                 </Card>
                 <Card className="border-slate-200">
                   <CardContent className="p-4 text-center">
-                    <p className="text-xs text-slate-500 uppercase">R²</p>
-                    <p className="text-lg font-bold text-slate-800">{smoothing.data.r2.toFixed(4)}</p>
+                    <p className="text-xs text-slate-500 uppercase">R² (test)</p>
+                    <p className="text-lg font-bold text-slate-800">{smoothing.data.metrics?.r2?.toFixed(4) ?? "—"}</p>
                   </CardContent>
                 </Card>
                 <Card className="border-slate-200">
                   <CardContent className="p-4 text-center">
                     <p className="text-xs text-slate-500 uppercase">MAE</p>
-                    <p className="text-lg font-bold text-slate-800">{smoothing.data.mae.toFixed(2)}</p>
+                    <p className="text-lg font-bold text-slate-800">{smoothing.data.metrics?.mae?.toFixed(2) ?? "—"}</p>
                   </CardContent>
                 </Card>
                 <Card className="border-slate-200">
                   <CardContent className="p-4 text-center">
                     <p className="text-xs text-slate-500 uppercase">RMSE</p>
-                    <p className="text-lg font-bold text-slate-800">{smoothing.data.rmse.toFixed(2)}</p>
+                    <p className="text-lg font-bold text-slate-800">{smoothing.data.metrics?.rmse?.toFixed(2) ?? "—"}</p>
                   </CardContent>
                 </Card>
                 <Card className="border-slate-200">
                   <CardContent className="p-4 text-center">
                     <p className="text-xs text-slate-500 uppercase">Test split</p>
-                    <p className="text-lg font-bold text-slate-800">80/20</p>
+                    <p className="text-lg font-bold text-slate-800">{smoothing.data.metrics?.testSplit ?? "—"}</p>
                   </CardContent>
                 </Card>
               </div>
             )}
 
-            {smoothing.data && (
+            {smoothing.data && !smoothing.data.error && (
               <Card className="border-slate-200">
                 <CardHeader>
                   <CardTitle className="text-base">Прогнозні значення</CardTitle>
@@ -383,7 +429,7 @@ export default function Dataset() {
                         </tr>
                       </thead>
                       <tbody>
-                        {smoothing.data.forecast.map((f, i) => (
+                        {smoothing.data.forecast?.map((f, i) => (
                           <tr key={i} className="border-b border-slate-100">
                             <td className="p-2">{new Date(f.timestamp).toLocaleDateString("uk-UA")}</td>
                             <td className="p-2 text-right font-mono">{f.value.toFixed(2)}</td>
